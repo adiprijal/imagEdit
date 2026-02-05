@@ -1,0 +1,18 @@
+# Environments
+.env
+.venv/
+env/
+venv/
+.dist/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Streamlit
+.streamlit/secrets.toml
+
+# OS Files
+.DS_Store
+Thumbs.db
