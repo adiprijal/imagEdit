@@ -1,5 +1,3 @@
-"""Streamlit UI for a small image-editing agent backed by Gemini."""
-
 import streamlit as st
 import os
 import io
@@ -11,10 +9,11 @@ from PIL import Image
 from image_utils import process_image
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
-# Load secrets from .env so local dev is easy.
+# 1. SETUP & AUTHENTICATION
 load_dotenv()
 client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 
+# 2. SYSTEM INSTRUCTIONS (The Agent's Persona)
 SYSTEM_PROMPT = """
 You are an expert Image Editing Agent. Your job is to analyze the user's natural language request and determine the specific technical operation needed.
 You must output a strictly valid JSON object with these fields:
@@ -24,13 +23,14 @@ You must output a strictly valid JSON object with these fields:
 - "thought_process": A brief explanation of why you chose this action.
 """
 
+# 3. RESILIENCE LOGIC (Exponential Backoff for 429/503 Errors)
 @retry(
-    stop=stop_after_attempt(5),  
-    wait=wait_exponential(multiplier=1, min=4, max=60),
+    stop=stop_after_attempt(5), 
+    wait=wait_exponential(multiplier=1, min=4, max=60), 
     retry=retry_if_exception_type(errors.ClientError)
 )
 def safe_generate_content(prompt):
-    # Call Gemini and auto-retry if rate-limited or temporarily unavailable.
+    """Encapsulates the Gemini API call with automatic retries."""
     return client.models.generate_content(
         model='gemini-3-flash-preview',
         contents=prompt,
@@ -40,51 +40,85 @@ def safe_generate_content(prompt):
         )
     )
 
+# 4. UI CONFIGURATION
 st.set_page_config(page_title="Gemini Lens Agent", layout="wide")
 st.title("🤖 Gemini 3: Universal Image Agent")
-st.sidebar.title("📸 Gemini Lens Agent")
 
+# Sidebar for controls
+st.sidebar.title("📸 Controls")
 uploaded_file = st.sidebar.file_uploader("Upload an Image", type=["jpg", "png", "jpeg"])
 
+# 5. SESSION STATE INITIALIZATION (Fixes disappearing results)
+if 'result_img' not in st.session_state:
+    st.session_state.result_img = None
+if 'last_thought' not in st.session_state:
+    st.session_state.last_thought = ""
+
+# 6. MAIN APPLICATION LOGIC
 if uploaded_file:
+    col1, col2 = st.columns(2)
     input_image = Image.open(uploaded_file)
-    st.image(input_image, caption="Original Image", width=400)
     
-    prompt = st.text_input("How should I edit this?", placeholder="e.g., Remove the background")
+    with col1:
+        st.subheader("Original Image")
+        st.image(input_image, use_container_width=True)
+    
+    prompt = st.text_input("What should the agent do?", placeholder="e.g., Remove the background for a sticker")
     
     if st.button("Execute Agent") and prompt:
-        with st.spinner("Gemini is planning (will retry automatically if rate limited)..."):
+        with st.spinner("Gemini is thinking..."):
             try:
+                # API Call with Retry Logic
                 response = safe_generate_content(prompt)
-                # Convert the model response into a plan the app can execute.
-                plan = json.loads(response.text)
-                st.info(f"🧠 **Agent Thought:** {plan.get('thought_process')}")
-                
-                img_bytes = uploaded_file.getvalue()
-                
-                if plan['action'] == "no_op":
-                    st.warning("I wasn't sure what to do with that request.")
-                else:
-                    # Run the requested image transformation.
-                    result_img = process_image(
-                        img_bytes, 
-                        plan['action'], 
-                        plan.get('width'), 
-                        plan.get('height')
-                    )
-                    
-                    if isinstance(result_img, bytes):
-                        result_img = Image.open(io.BytesIO(result_img))
-                    
-                    st.success(f"Action Complete: {plan['action']}")
-                    st.image(result_img, caption="Edited Result")
-                    
-                    buf = io.BytesIO()
-                    result_img.save(buf, format="PNG")
-                    st.download_button("Download Image", buf.getvalue(), file_name="edited_gemini.png")
+                data = json.loads(response.text)
 
+                # If Gemini returns a list, take the first item
+                if isinstance(data, list):
+                    plan = data[0]
+                else:
+                    plan = data
+                
+                # Store thought in state
+                st.session_state.last_thought = plan.get('thought_process', 'No thought provided.')
+                
+                # Execute the tool
+                img_bytes = uploaded_file.getvalue()
+                result = process_image(
+                    img_bytes, 
+                    plan['action'], 
+                    plan.get('width'), 
+                    plan.get('height')
+                )
+                
+                # Save result to Session State
+                if result:
+                    if isinstance(result, bytes):
+                        st.session_state.result_img = Image.open(io.BytesIO(result))
+                    else:
+                        st.session_state.result_img = result
+                
             except Exception as e:
-                st.error(f"Final Error after retries: {e}")
+                st.error(f"Execution failed: {e}")
+
+    # 7. PERSISTENT RESULT DISPLAY
+    if st.session_state.result_img:
+        with col2:
+            st.subheader("Agent Result")
+            st.image(st.session_state.result_img, use_container_width=True)
+            
+            # Show the thought process consistently
+            if st.session_state.last_thought:
+                st.info(f"🧠 **Agent Thought:** {st.session_state.last_thought}")
+            
+            # Download Logic
+            buf = io.BytesIO()
+            st.session_state.result_img.save(buf, format="PNG")
+            st.download_button(
+                label="📥 Download Edited Image",
+                data=buf.getvalue(),
+                file_name="edited_by_gemini.png",
+                mime="image/png"
+            )
 
 else:
-    st.info("👈 Upload an image in the sidebar to get started!")
+    st.info("👈 Please upload an image in the sidebar to begin.")
