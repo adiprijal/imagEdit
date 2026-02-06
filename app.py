@@ -1,3 +1,5 @@
+"""Streamlit UI for a small image-editing agent backed by Gemini."""
+
 import streamlit as st
 import os
 import io
@@ -9,6 +11,7 @@ from PIL import Image
 from image_utils import process_image
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
+# Load secrets from .env so local dev is easy.
 load_dotenv()
 client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 
@@ -27,7 +30,7 @@ You must output a strictly valid JSON object with these fields:
     retry=retry_if_exception_type(errors.ClientError)
 )
 def safe_generate_content(prompt):
-    """This function handles the 'talking' to Gemini and waits if the API is busy."""
+    # Call Gemini and auto-retry if rate-limited or temporarily unavailable.
     return client.models.generate_content(
         model='gemini-3-flash-preview',
         contents=prompt,
@@ -53,7 +56,7 @@ if uploaded_file:
         with st.spinner("Gemini is planning (will retry automatically if rate limited)..."):
             try:
                 response = safe_generate_content(prompt)
-                
+                # Convert the model response into a plan the app can execute.
                 plan = json.loads(response.text)
                 st.info(f"🧠 **Agent Thought:** {plan.get('thought_process')}")
                 
@@ -62,6 +65,7 @@ if uploaded_file:
                 if plan['action'] == "no_op":
                     st.warning("I wasn't sure what to do with that request.")
                 else:
+                    # Run the requested image transformation.
                     result_img = process_image(
                         img_bytes, 
                         plan['action'], 
